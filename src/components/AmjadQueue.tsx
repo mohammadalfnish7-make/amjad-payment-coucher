@@ -3,18 +3,33 @@
 import { useEffect, useRef, useState } from "react";
 import type { Voucher } from "@/lib/types";
 import {
-  OdooLine, StatusChip, TopBar, VoucherSheet, api, clock, money, useToast, useVouchers, voucherNo,
+  ChangeNote, OdooLine, StatusChip, TopBar, VoucherSheet, api, clock, money, useToast, useVouchers, voucherNo,
 } from "./shared";
 
-// Shrinks the photo in the browser so uploads stay small and are always JPEG.
-async function toJpeg(file: File) {
+const MAX_PHOTO_BYTES = 7_000_000;
+
+/**
+ * A JPEG from the camera is sent exactly as it is, byte for byte, so the photo
+ * in Odoo is the photo that was taken. Only other formats (PNG, HEIC, WebP) or
+ * files over 7 MB are converted, at high quality.
+ */
+async function readPhoto(file: File): Promise<{ data: string; original: boolean }> {
+  if (file.type === "image/jpeg" && file.size <= MAX_PHOTO_BYTES) {
+    const data = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+    return { data, original: true };
+  }
   const img = await createImageBitmap(file);
-  const scale = Math.min(1, 1800 / Math.max(img.width, img.height));
+  const scale = Math.min(1, 4000 / Math.max(img.width, img.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(img.width * scale);
   canvas.height = Math.round(img.height * scale);
   canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", 0.85);
+  return { data: canvas.toDataURL("image/jpeg", 0.92), original: false };
 }
 
 export function AmjadQueue({ name }: { name: string }) {
@@ -51,10 +66,25 @@ export function AmjadQueue({ name }: { name: string }) {
         n.onclick = () => { window.focus(); n.close(); };
       }
     }
+    if (type === "edited") {
+      const what = v.changes.map((c) => `${c.field} ${c.from} → ${c.to}`).join("; ");
+      setFreshId(v.id);
+      toast(`${voucherNo(v.id)} changed by Ameer: ${what}`);
+      chime();
+      if ("Notification" in window && Notification.permission === "granted") {
+        const n = new Notification(`${voucherNo(v.id)} was changed by Ameer`, {
+          body: `${what}\nPay against the newly printed voucher only.`, icon: "/brand/karam-alarab-favicon.png", tag: `pv-${v.id}-v${v.version}`,
+        });
+        n.onclick = () => { window.focus(); n.close(); };
+      }
+      // Never let him finish paying a version that no longer exists.
+      setPaying((p) => (p?.id === v.id ? null : p));
+      setViewing((p) => (p?.id === v.id ? v : p));
+    }
     if (type === "odoo") {
       if (v.odoo_status === "failed") toast(`${voucherNo(v.id)}: Odoo stopped. See the Paid list.`);
       if (v.odoo_status === "drafts") toast(`${voucherNo(v.id)} is in Odoo as drafts.`);
-      if (v.odoo_status === "posted") toast(`${voucherNo(v.id)} is posted and paid in Odoo.`);
+      if (v.odoo_status === "posted") toast(`${voucherNo(v.id)} is confirmed, posted and paid in Odoo.`);
     }
   });
 
@@ -80,7 +110,7 @@ export function AmjadQueue({ name }: { name: string }) {
   }
 
   async function sendToOdoo(v: Voucher, post: boolean) {
-    if (post && !confirm("Post the bill and invoice and record the cash payment in Odoo?")) return;
+    if (post && !confirm("Confirm both orders, post the bill and invoice, and record the cash payment in Odoo?\n\nUse this only if you have not already confirmed them in Odoo yourself.")) return;
     try { await api(`/api/vouchers/${v.id}/odoo`, { post }); }
     catch (err) { toast((err as Error).message); void reload(); }
   }
@@ -110,13 +140,14 @@ export function AmjadQueue({ name }: { name: string }) {
               <div className="sum">{money(v.amount)} <small>{v.currency} cash</small></div>
               <div className="to">{v.paid_to}</div>
               <div className="ref">
-                {voucherNo(v.id)}, invoice {v.invoice_no}, mark {v.mark}, printed {clock(v.created_at)} by {v.created_by}
+                {voucherNo(v.id)}{v.version > 1 ? ` version ${v.version}` : ""}, invoice {v.invoice_no}, mark {v.mark}, printed {clock(v.created_at)} by {v.created_by}
               </div>
             </div>
             <div className="acts">
               <button className="btn quiet" onClick={() => setViewing(v)}>View voucher</button>
               <button className="btn pay" onClick={() => setPaying(v)}>Paid, add photo</button>
             </div>
+            <ChangeNote v={v} />
           </article>
         ))}
 
@@ -144,7 +175,7 @@ export function AmjadQueue({ name }: { name: string }) {
                         <button className="btn quiet" onClick={() => sendToOdoo(v, false)}>Send to Odoo again</button>
                       )}
                       {v.odoo_status === "drafts" && (
-                        <button className="btn quiet" onClick={() => sendToOdoo(v, true)}>Post and pay in Odoo</button>
+                        <button className="btn quiet" onClick={() => sendToOdoo(v, true)}>Confirm, post and pay from here</button>
                       )}
                     </span>
                   </div>
@@ -189,13 +220,20 @@ function PayDialog({ v, onClose, onPaid }: { v: Voucher; onClose: () => void; on
   const suggest = v.suggest ?? { prefix: "", ref: "" };
   const [ref, setRef] = useState(suggest.ref || suggest.prefix);
   const [photo, setPhoto] = useState<string | null>(null);
+  const [photoInfo, setPhotoInfo] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function choose(file?: File) {
-    setPhoto(null); setNote("");
+    setPhoto(null); setNote(""); setPhotoInfo("");
     if (!file) return;
-    try { setPhoto(await toJpeg(file)); }
+    try {
+      const read = await readPhoto(file);
+      setPhoto(read.data);
+      setPhotoInfo(read.original
+        ? `${file.name}, sent to Odoo exactly as taken (${(file.size / 1e6).toFixed(1)} MB)`
+        : `${file.name}, converted to JPEG because it is ${file.type === "image/jpeg" ? "over 7 MB" : "not a JPEG"}`);
+    }
     catch { setNote("That file is not a photo this browser can read. Use a JPG or PNG."); }
   }
 
@@ -204,7 +242,7 @@ function PayDialog({ v, onClose, onPaid }: { v: Voucher; onClose: () => void; on
     if (!photo) { setNote("Add the photo of the signed voucher."); return; }
     setBusy(true); setNote("");
     try {
-      await api(`/api/vouchers/${v.id}/paid`, { photo, group_ref: ref, suggested_ref: suggest.ref || null });
+      await api(`/api/vouchers/${v.id}/paid`, { photo, group_ref: ref, suggested_ref: suggest.ref || null, photo_name: photoInfo, version: v.version });
       onPaid();
     } catch (err) {
       setNote((err as Error).message);
@@ -217,11 +255,13 @@ function PayDialog({ v, onClose, onPaid }: { v: Voucher; onClose: () => void; on
       <div>
         <form className="payform" onSubmit={submit} noValidate>
           <h3>{v.currency} {money(v.amount)} to {v.paid_to}</h3>
+          <ChangeNote v={v} />
           <label className="field"><span>Photo of the signed voucher</span>
             <input type="file" accept="image/*" onChange={(e) => choose(e.target.files?.[0])} />
           </label>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           {photo && <img src={photo} alt="Signed voucher" />}
+          {photoInfo && <em className="hint photoinfo">{photoInfo}</em>}
           <label className="field"><span>WhatsApp group reference</span>
             <input value={ref} onChange={(e) => setRef(e.target.value)} inputMode="numeric" autoComplete="off" />
             <em className="hint">

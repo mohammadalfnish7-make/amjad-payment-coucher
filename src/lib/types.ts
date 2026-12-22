@@ -23,21 +23,29 @@ export type VoucherRow = {
   odoo_status: "running" | "drafts" | "posted" | "failed" | null;
   odoo_state: string | null;     // JSON: ids of the Odoo documents created so far
   odoo_error: string | null;
+  version: number;               // 1 when printed; +1 with every edit by Ameer
+  edited_at: string | null;
+  edited_by: string | null;
+  last_change: string | null;    // JSON Change[]: what the latest edit changed
 };
+
+/** One field changed by an edit. */
+export type Change = { field: string; from: string; to: string };
 
 /** Ids and names of the Odoo documents created so far for one voucher. */
 export type OdooState = {
   vendor_id?: number; vendor_created?: boolean;
-  po_id?: number; po_name?: string;
+  po_id?: number; po_name?: string; po_photo?: number;
   bill_id?: number; bill_photo?: number; bill_name?: string;
   payment_id?: number; payment_name?: string;
-  so_id?: number; so_name?: string;
+  so_id?: number; so_name?: string; so_photo?: number;
   inv_id?: number; inv_photo?: number; inv_name?: string;
   posted?: boolean;
 };
 
 /** A voucher as the browser sees it. */
-export type Voucher = Omit<VoucherRow, "odoo_state"> & {
+export type Voucher = Omit<VoucherRow, "odoo_state" | "last_change"> & {
+  changes: Change[];             // what the latest edit changed (empty if never edited)
   odoo: {
     po?: string; bill?: string; payment?: string; so?: string; invoice?: string;
     links: Record<"po" | "bill" | "so" | "invoice" | "payment", string | null>;

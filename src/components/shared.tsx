@@ -60,7 +60,11 @@ export function amountInWords(amount: number, currency: string) {
 
 // ---------- the printed voucher, laid out like the Word template ----------
 
-export type SheetData = Pick<Voucher, "date" | "amount" | "currency" | "paid_to" | "invoice_no" | "mark"> & { id?: number };
+export type SheetData = Pick<Voucher, "date" | "amount" | "currency" | "paid_to" | "invoice_no" | "mark"> & { id?: number; version?: number };
+
+/** Voucher number as printed; edited vouchers carry their version so old paper copies are recognisable. */
+export const printedNo = (v: { id?: number; version?: number }) =>
+  v.id ? voucherNo(v.id) + ((v.version ?? 1) > 1 ? ` v${v.version}` : "") : "";
 
 export function VoucherSheet({ v }: { v: SheetData }) {
   const Fill = ({ value, size = "" }: { value: string; size?: string }) =>
@@ -72,7 +76,7 @@ export function VoucherSheet({ v }: { v: SheetData }) {
         <img className="sheet-head" src="/letterhead.png" alt="Karam Al Oud Perfumes Co. LLC" />
         <h2 className="sheet-title">Payment Voucher</h2>
         <div className="sheet-meta">
-          <div><b>Payment Voucher No:</b> <Fill value={v.id ? voucherNo(v.id) : ""} size="short" /></div>
+          <div><b>Payment Voucher No:</b> <Fill value={printedNo(v)} size="short" /></div>
           <div><b>Date:</b> <Fill value={dmy(v.date)} size="short" /></div>
         </div>
         <div className="sheet-row"><b>Amount:</b> <Fill value={v.amount > 0 ? `${v.currency} ${money(v.amount)}` : ""} size="mid" /></div>
@@ -97,6 +101,18 @@ export function VoucherSheet({ v }: { v: SheetData }) {
   );
 }
 
+/** Shown wherever a voucher was edited after printing: which version, and what changed last. */
+export function ChangeNote({ v }: { v: Voucher }) {
+  if (v.version <= 1) return null;
+  return (
+    <div className="changed">
+      <b>Version {v.version}, changed {v.edited_at ? clock(v.edited_at) : ""} by {v.edited_by}.</b>{" "}
+      {v.changes.map((c) => `${c.field}: ${c.from} → ${c.to}`).join("; ")}.
+      {v.status === "waiting" && " Pay against the newly printed voucher only."}
+    </div>
+  );
+}
+
 export function StatusChip({ v }: { v: Voucher }) {
   return v.status === "paid"
     ? <span className="chip paid">Paid {clock(v.paid_at!)}</span>
@@ -108,16 +124,16 @@ export function OdooLine({ v }: { v: Voucher }) {
   if (v.status !== "paid") return null;
   const o = v.odoo;
   const docs = ([
-    ["Purchase order", o.po, o.links.po],
+    [v.odoo_status === "posted" ? "Purchase order" : "Draft purchase order", o.po, o.links.po],
     [o.bill ? "Vendor bill" : "Draft vendor bill", o.bill, o.links.bill],
     ["Cash payment", o.payment, o.links.payment],
-    ["Sales order", o.so, o.links.so],
+    [v.odoo_status === "posted" ? "Sales order" : "Draft quotation", o.so, o.links.so],
     [o.invoice ? "Customer invoice" : "Draft customer invoice", o.invoice, o.links.invoice],
   ] as const).filter(([, , href]) => href);
   const labels: Record<string, string> = {
     running: "Sending to Odoo…",
-    drafts: "In Odoo as drafts, ready to check",
-    posted: "Posted and paid in Odoo",
+    drafts: "In Odoo as drafts, filled in and waiting to be confirmed there",
+    posted: "Confirmed, posted and paid in Odoo",
     failed: `Odoo stopped: ${v.odoo_error}`,
   };
   const label = labels[v.odoo_status ?? ""] ?? "Not sent to Odoo";
@@ -172,7 +188,7 @@ export function useToast() {
  * Keeps the voucher list in step with the server. Reloads whenever the live
  * connection (re)opens, so nothing is missed while offline.
  */
-export function useVouchers(onEvent: (type: "waiting" | "paid" | "odoo" | "audit", v: Voucher) => void) {
+export function useVouchers(onEvent: (type: "waiting" | "paid" | "odoo" | "audit" | "edited", v: Voucher) => void) {
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [live, setLive] = useState(false);
   const handler = useRef(onEvent);
@@ -187,7 +203,7 @@ export function useVouchers(onEvent: (type: "waiting" | "paid" | "odoo" | "audit
     source.onopen = () => { setLive(true); void reload(); };
     source.onerror = () => setLive(false);
     source.addEventListener("audit", () => handler.current("audit", null as unknown as Voucher));
-    for (const type of ["waiting", "paid", "odoo"] as const) {
+    for (const type of ["waiting", "paid", "odoo", "edited"] as const) {
       source.addEventListener(type, (e) => {
         handler.current(type, JSON.parse((e as MessageEvent).data));
         void reload();

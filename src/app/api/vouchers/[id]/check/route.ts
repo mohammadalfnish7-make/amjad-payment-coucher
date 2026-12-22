@@ -1,4 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import { audit, trace } from "@/lib/audit";
+import { photoDir } from "@/lib/db";
 import { checkVoucher } from "@/lib/odoo";
 import { fail, requireSession } from "@/lib/session";
 import { getRow } from "@/lib/vouchers";
@@ -14,8 +17,10 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
   if (!row.odoo_status || row.odoo_status === "running") return fail(409, "There is nothing in Odoo to check yet.");
   const state = JSON.parse(row.odoo_state || "{}") as OdooState;
   try {
+    const file = path.join(photoDir(), `${id}.jpg`);
+    const photo = fs.existsSync(file) ? fs.readFileSync(file) : null;
     const checks = await trace.run({ voucherId: id, actor: auth.session.name }, () =>
-      checkVoucher(row, state, row.odoo_status === "posted"));
+      checkVoucher(row, state, row.odoo_status === "posted", photo));
     const wrong = checks.filter((c) => !c.ok);
     audit({
       kind: wrong.length ? "check.mismatch" : "check.ok", actor: auth.session.name, voucherId: id,

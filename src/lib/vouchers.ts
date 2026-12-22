@@ -6,7 +6,7 @@ import { config } from "./config";
 import { db, photoDir } from "./db";
 import { broadcast } from "./events";
 import * as odoo from "./odoo";
-import type { OdooState, Voucher, VoucherInput, VoucherRow } from "./types";
+import type { Change, OdooState, Voucher, VoucherInput, VoucherRow } from "./types";
 
 // ---------- queries ----------
 
@@ -35,6 +35,43 @@ export function markPaid(row: VoucherRow, groupRef: string, counter: string, pho
   return getRow(row.id)!;
 }
 
+// ---------- editing (only before the cash is handed over) ----------
+
+const LABELS: [keyof VoucherInput, string][] = [
+  ["paid_to", "Paid to"], ["customer_name", "Customer"], ["amount", "Amount"], ["currency", "Currency"],
+  ["invoice_no", "Invoice number"], ["mark", "Mark"], ["date", "Date"],
+];
+const shown = (field: keyof VoucherInput, value: unknown) =>
+  field === "amount" ? Number(value).toFixed(2) : String(value ?? "");
+
+/** What an edit would change, in words Amjad can read. */
+export function diffVoucher(row: VoucherRow, v: VoucherInput): Change[] {
+  const changes: Change[] = [];
+  for (const [field, label] of LABELS) {
+    const from = shown(field, row[field]); const to = shown(field, v[field]);
+    if (from !== to) changes.push({ field: label, from, to });
+  }
+  // Same name but a different Odoo record is still a change.
+  if (row.customer_id !== v.customer_id && !changes.some((c) => c.field === "Customer")) {
+    changes.push({ field: "Customer (Odoo record)", from: String(row.customer_id), to: String(v.customer_id) });
+  }
+  if ((row.vendor_id ?? null) !== (v.vendor_id ?? null) && !changes.some((c) => c.field === "Paid to")) {
+    changes.push({ field: "Supplier (Odoo record)", from: String(row.vendor_id ?? "new"), to: String(v.vendor_id ?? "new") });
+  }
+  return changes;
+}
+
+/** Saves the edit as the next version. Returns null if someone else changed or paid it first. */
+export function updateVoucher(row: VoucherRow, v: VoucherInput, changes: Change[], by: string) {
+  const info = db().prepare(`UPDATE vouchers SET date = ?, amount = ?, currency = ?, paid_to = ?, invoice_no = ?, mark = ?,
+      vendor_id = ?, customer_id = ?, customer_name = ?,
+      version = version + 1, edited_at = ?, edited_by = ?, last_change = ?
+    WHERE id = ? AND status = 'waiting' AND version = ?`)
+    .run(v.date, v.amount, v.currency, v.paid_to, v.invoice_no, v.mark, v.vendor_id, v.customer_id, v.customer_name,
+      new Date().toISOString(), by, JSON.stringify(changes), row.id, row.version);
+  return info.changes ? getRow(row.id)! : null;
+}
+
 // ---------- group reference: mark digits + counter ----------
 
 export const markDigits = (mark: string) => mark.replace(/\D/g, "");
@@ -49,10 +86,11 @@ function suggestRef(mark: string) {
 
 /** What the browser sees: the row plus Odoo progress. */
 export function present(row: VoucherRow): Voucher {
-  const { odoo_state, ...rest } = row;
+  const { odoo_state, last_change, ...rest } = row;
   const state = JSON.parse(odoo_state || "{}") as OdooState;
   const v: Voucher = {
     ...rest,
+    changes: JSON.parse(last_change || "[]") as Change[],
     odoo: {
       po: state.po_name, bill: state.bill_name, payment: state.payment_name,
       so: state.so_name, invoice: state.inv_name,
@@ -110,7 +148,7 @@ async function runTraced(id: number, opts: { post: boolean; actor: string; reaso
   const willPost = opts.post || config().autoPost;
   audit({
     kind: "odoo.run.start", actor: opts.actor,
-    summary: `Send to Odoo started (${opts.reason}); ${willPost ? "will post and pay" : "stops at drafts"}`,
+    summary: `Send to Odoo started (${opts.reason}); ${willPost ? "will confirm, post and pay" : "drafts only, nothing confirmed"}`,
     detail: { reason: opts.reason, post: willPost, auto_post_setting: config().autoPost, already_created: state },
   });
   const save = (status: VoucherRow["odoo_status"] = "running", error: string | null = null) => {
@@ -123,12 +161,12 @@ async function runTraced(id: number, opts: { post: boolean; actor: string; reaso
     const photo = fs.readFileSync(path.join(photoDir(), `${id}.jpg`));
     await odoo.createDrafts(row, photo, state, () => save());
     if (willPost) {
-      await odoo.postAndPay(row, state, () => save());
+      await odoo.postAndPay(row, photo, state, () => save());
       save("posted");
     } else save("drafts");
     audit({
       kind: "odoo.run.end",
-      summary: willPost ? "Posted and paid in Odoo" : "Drafts created in Odoo, waiting for review",
+      summary: willPost ? "Confirmed, posted and paid in Odoo" : "Draft purchase order and draft quotation created in Odoo, waiting for Amjad to confirm",
       detail: { documents: state },
     });
   } catch (err) {

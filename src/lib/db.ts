@@ -58,6 +58,14 @@ export function db(): DatabaseSync {
     UPDATE vouchers SET odoo_status = 'failed', odoo_error = 'The server restarted while sending. Send it again.'
       WHERE odoo_status = 'running';
   `);
+  // Columns added after the first release; existing databases get them here.
+  const have = new Set((conn.prepare("PRAGMA table_info(vouchers)").all() as { name: string }[]).map((c) => c.name));
+  for (const [name, type] of [
+    ["version", "INTEGER NOT NULL DEFAULT 1"],  // goes up by one with every edit by Ameer
+    ["edited_at", "TEXT"],
+    ["edited_by", "TEXT"],
+    ["last_change", "TEXT"],                    // JSON: what the latest edit changed
+  ]) if (!have.has(name)) conn.exec(`ALTER TABLE vouchers ADD COLUMN ${name} ${type}`);
   g.__pvDb = conn;
   return conn;
 }

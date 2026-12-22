@@ -129,6 +129,7 @@ export function DeveloperDashboard({ name }: { name: string }) {
                   <div><dt>Customer</dt><dd>{current.customer_name ?? "none"} {current.customer_id ? `(Odoo ${current.customer_id})` : ""}</dd></div>
                   <div><dt>Supplier in Odoo</dt><dd>{current.vendor_id ?? "new"}</dd></div>
                   <div><dt>Voucher date</dt><dd>{current.date}</dd></div>
+                  <div><dt>Version</dt><dd>{current.version}{current.version > 1 ? `, last changed by ${current.edited_by}` : ", never edited"}</dd></div>
                   <div><dt>Printed</dt><dd>{stamp(current.created_at)} by {current.created_by}</dd></div>
                   <div><dt>Paid</dt><dd>{current.paid_at ? stamp(current.paid_at) : "not yet"}</dd></div>
                   <div><dt>Group reference</dt><dd>{current.group_ref ? `#${current.group_ref}` : "none"}</dd></div>

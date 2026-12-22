@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Partner, Voucher } from "@/lib/types";
 import {
-  ApiError, PartnerPicker, StatusChip, TopBar, VoucherSheet, api, dmy, money, todayIso,
+  ApiError, ChangeNote, OdooLine, PartnerPicker, StatusChip, TopBar, VoucherSheet, api, dmy, money, todayIso,
   useToast, useVouchers, voucherNo, type SheetData,
 } from "./shared";
 
@@ -15,7 +15,10 @@ const blank = () => ({
 export function AmeerDesk({ name }: { name: string }) {
   const { toast, node: toastNode } = useToast();
   const { vouchers, live, reload } = useVouchers((type, v) => {
-    if (type === "paid") toast(`Amjad paid ${voucherNo(v.id)}.`);
+    if (type === "paid") {
+      toast(`Amjad paid ${voucherNo(v.id)}.`);
+      if (editingRef.current?.id === v.id) stopEditing("It was paid while you were editing, so it can no longer be changed.");
+    }
   });
 
   const [form, setForm] = useState(blank);
@@ -25,6 +28,10 @@ export function AmeerDesk({ name }: { name: string }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [printing, setPrinting] = useState<SheetData | null>(null); // a saved voucher on its way to the printer
+  const [editing, setEditing] = useState<Voucher | null>(null);     // the unpaid voucher being corrected
+  const [viewing, setViewing] = useState<Voucher | null>(null);
+  const editingRef = useRef(editing);
+  useEffect(() => { editingRef.current = editing; });
   const [find, setFind] = useState("");
   const [show, setShow] = useState<"all" | "waiting" | "paid">("all");
 
@@ -41,14 +48,40 @@ export function AmeerDesk({ name }: { name: string }) {
     setPrinting(null);
   }, [printing]);
 
+  function startEditing(v: Voucher) {
+    setEditing(v); setErrors({}); setNote("");
+    setForm({
+      paid_to: v.paid_to, customer: v.customer_name ?? "", amount: String(v.amount), currency: v.currency,
+      invoice_no: v.invoice_no, mark: v.mark, date: v.date,
+    });
+    setVendor(v.vendor_id ? { id: v.vendor_id, name: v.paid_to, place: "" } : null);
+    setCustomer(v.customer_id ? { id: v.customer_id, name: v.customer_name ?? "", place: "" } : null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function stopEditing(message?: string) {
+    setEditing(null); setForm(blank()); setVendor(null); setCustomer(null); setErrors({}); setNote("");
+    if (message) toast(message);
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setNote(""); setBusy(true);
     try {
-      const { voucher } = await api<{ voucher: Voucher }>("/api/vouchers", {
+      const values = {
         ...draft, vendor_id: vendor?.id ?? null,
         customer_id: customer?.id ?? null, customer_name: customer?.name ?? "",
-      });
+      };
+      if (editing) {
+        const { voucher, changed } = await api<{ voucher: Voucher; changed: boolean }>(
+          `/api/vouchers/${editing.id}/edit`, { ...values, version: editing.version });
+        if (!changed) { stopEditing("Nothing was changed."); return; }
+        stopEditing(`${voucherNo(voucher.id)} updated to version ${voucher.version}. Amjad was told what changed.`);
+        void reload();
+        setPrinting(voucher);
+        return;
+      }
+      const { voucher } = await api<{ voucher: Voucher }>("/api/vouchers", values);
       setErrors({});
       toast(`${voucherNo(voucher.id)} sent to Amjad.`);
       setForm(blank()); setVendor(null); setCustomer(null);
@@ -76,8 +109,18 @@ export function AmeerDesk({ name }: { name: string }) {
 
       <main className="desk">
         <section>
-          <h2>New voucher</h2>
-          <p className="lede">Fill it from the supplier invoice. Printing sends it to Amjad for payment.</p>
+          <h2>{editing ? `Edit ${voucherNo(editing.id)}` : "New voucher"}</h2>
+          <p className="lede">
+            {editing
+              ? "Correct what is wrong, then print it again. Amjad is told exactly what changed, and the old paper copy must be thrown away."
+              : "Fill it from the supplier invoice. Printing sends it to Amjad for payment."}
+          </p>
+          {editing && (
+            <div className="editing-bar">
+              <span>Editing version {editing.version}. Saving makes version {editing.version + 1}.</span>
+              <button type="button" className="btn quiet" onClick={() => stopEditing()}>Cancel editing</button>
+            </div>
+          )}
           <form onSubmit={submit} noValidate>
             <label className={field("paid_to")}><span>Paid to (supplier)</span>
               <PartnerPicker kind="supplier" value={form.paid_to} picked={!!vendor} placeholder="Search Odoo suppliers"
@@ -129,11 +172,13 @@ export function AmeerDesk({ name }: { name: string }) {
               </label>
             </div>
             <p className="formnote" role="alert">{note}</p>
-            <button className="btn" disabled={busy}>Print and send to Amjad</button>
+            <button className="btn" disabled={busy}>{editing ? "Save changes and print again" : "Print and send to Amjad"}</button>
           </form>
         </section>
 
-        <div className="stage"><VoucherSheet v={printing ?? draft} /></div>
+        <div className={`stage${viewing && !printing ? " noprint" : ""}`}>
+          <VoucherSheet v={printing ?? (editing ? { ...draft, id: editing.id, version: editing.version + 1 } : draft)} />
+        </div>
       </main>
 
       <section className="log">
@@ -163,11 +208,17 @@ export function AmeerDesk({ name }: { name: string }) {
               <tbody>
                 {listed.map((v) => (
                   <tr key={v.id}>
-                    <td>{voucherNo(v.id)}</td><td>{dmy(v.date)}</td><td>{v.paid_to}</td>
+                    <td>{voucherNo(v.id)}{v.version > 1 && <span className="vtag" title={`Edited ${v.version - 1} time(s)`}>v{v.version}</span>}</td>
+                    <td>{dmy(v.date)}</td><td>{v.paid_to}</td>
                     <td>{v.invoice_no}</td><td title={v.customer_name ?? ""}>{v.mark}</td>
                     <td className="num">{v.currency} {money(v.amount)}</td>
                     <td><StatusChip v={v} /></td>
-                    <td><button className="btn quiet" onClick={() => { void api(`/api/vouchers/${v.id}/printed`, {}); setPrinting(v); }}>Print again</button></td>
+                    <td>
+                      <div className="rowacts">
+                        <button className="btn quiet" onClick={() => setViewing(v)}>View</button>
+                        {v.status === "waiting" && <button className="btn quiet" onClick={() => startEditing(v)}>Edit</button>}
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -175,6 +226,25 @@ export function AmeerDesk({ name }: { name: string }) {
           </div>
         )}
       </section>
+
+      {viewing && !printing && (
+        <div className="modal" onClick={(e) => { if (e.target === e.currentTarget) setViewing(null); }}>
+          <div>
+            <VoucherSheet v={viewing} />
+            <div className="viewinfo">
+              <StatusChip v={viewing} /> <ChangeNote v={viewing} />
+              <div className="row odooline"><OdooLine v={viewing} /></div>
+            </div>
+            <div className="acts">
+              <button className="btn quiet" onClick={() => setViewing(null)}>Close</button>
+              {viewing.status === "waiting" && (
+                <button className="btn quiet" onClick={() => { const v = viewing; setViewing(null); startEditing(v); }}>Edit</button>
+              )}
+              <button className="btn" onClick={() => { void api(`/api/vouchers/${viewing.id}/printed`, {}); window.print(); }}>Print again</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toastNode}
     </>

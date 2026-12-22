@@ -16,11 +16,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return fail(status, message);
   };
 
-  const body = await readJson(req, 8_000_000);
+  const body = await readJson(req, 12_000_000);
   if (!body) return reject(400, "The request could not be read. The photo may be too large.");
   const row = getRow(id);
   if (!row) return fail(404, "That voucher no longer exists.");
   if (row.status !== "waiting") return reject(409, "This voucher is already marked as paid.");
+  // Amjad must be paying the version he is looking at, not one Ameer has since changed.
+  if (Number(body.version) !== row.version) {
+    return reject(409, `Ameer changed this voucher (now version ${row.version}). Check the new details and the newly printed voucher before paying.`);
+  }
 
   const ref = String(body.group_ref ?? "").replace(/^#/, "").trim();
   const prefix = markDigits(row.mark);
@@ -39,8 +43,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     kind: "voucher.paid", actor, voucherId: id,
     summary: `Cash handed over: ${row.currency} ${row.amount.toFixed(2)} to ${row.paid_to}, group reference #${ref}`,
     detail: {
-      group_ref: ref, counter, suggested_ref: body.suggested_ref ?? null,
+      group_ref: ref, counter, suggested_ref: body.suggested_ref ?? null, version_paid: row.version,
       photo_sha256: crypto.createHash("sha256").update(photo).digest("hex"), photo_bytes: photo.length,
+      photo_file: String(body.photo_name ?? "").slice(0, 200),
       ...requestInfo(req),
     },
   });

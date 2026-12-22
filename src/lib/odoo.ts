@@ -6,6 +6,7 @@
 // The steps in brackets only run in the "post" phase. Every step records the
 // Odoo id it produced in `state`, so a retry continues instead of duplicating.
 
+import crypto from "node:crypto";
 import { audit, trace } from "./audit";
 import type { OdooState, Partner, VoucherRow } from "./types";
 
@@ -113,23 +114,54 @@ function refs(v: VoucherRow) {
   };
 }
 
-async function attachPhoto(moveId: number, v: VoucherRow, photo: Buffer): Promise<number> {
-  const [id] = await call('ir.attachment', 'create', {
+/** Odoo fingerprints attachments with SHA-1. */
+const photoSha1 = (photo: Buffer) => crypto.createHash('sha1').update(photo).digest('hex');
+
+async function attachPhoto(model: string, recordId: number, v: VoucherRow, photo: Buffer): Promise<number> {
+  const [id] = await call<number[]>('ir.attachment', 'create', {
     vals_list: [{
       name: `Payment voucher PV-${String(v.id).padStart(4, '0')}.jpg`,
       type: 'binary',
       datas: photo.toString('base64'),
       mimetype: 'image/jpeg',
-      res_model: 'account.move',
-      res_id: moveId,
+      res_model: model,
+      res_id: recordId,
     }],
+    // Odoo normally shrinks uploaded images to 1920 px at reduced quality.
+    // This keeps the signed voucher photo exactly as it was taken.
+    context: { image_no_postprocess: true },
   });
-  // Shows the photo beside the bill/invoice, as when uploaded by hand. Not essential.
-  await call('account.move', 'write', { ids: [moveId], vals: { message_main_attachment_id: id } }).catch(() => {});
+  // Read back what Odoo stored: its fingerprint must equal the photo's.
+  const [stored] = await call<Row[]>('ir.attachment', 'read', { ids: [id], fields: ['checksum', 'file_size'] });
+  const sha1 = photoSha1(photo);
+  if (stored.checksum !== sha1) {
+    await call('ir.attachment', 'unlink', { ids: [id] }).catch(() => {}); // do not leave an altered copy behind
+    throw new Error(`The photo stored in Odoo on ${model} ${recordId} is not identical to the signed voucher photo (Odoo has ${stored.file_size} bytes, the photo is ${photo.length}).`);
+  }
+  audit({ kind: 'photo.verified', summary: `Photo in Odoo is identical to the signed voucher photo (${model}, ${photo.length} bytes)`, detail: { model, record: recordId, attachment: id, sha1, bytes: photo.length } });
+  // Bills and invoices show the photo beside the form, as when uploaded by hand. Orders have no such panel.
+  if (model === 'account.move') {
+    await call(model, 'write', { ids: [recordId], vals: { message_main_attachment_id: id } }).catch(() => {});
+  }
   return id;
 }
 
-// ---------- phase 1: orders and draft bill/invoice ----------
+/**
+ * Runs the purchase side and the sales side independently: a problem on one
+ * (for example an order waiting for approval) must not hold back the other.
+ */
+async function bothSides(purchase: () => Promise<void>, sales: () => Promise<void>, doneNote: (failed: string) => string) {
+  const problems: string[] = [];
+  for (const [side, run] of [['Purchase side', purchase], ['Sales side', sales]] as const) {
+    try { await run(); } catch (err) {
+      problems.push(`${side}: ${(err as Error).message}`);
+      audit({ kind: 'odoo.side.failed', summary: `${side} stopped: ${(err as Error).message}`.slice(0, 400) });
+    }
+  }
+  if (problems.length) throw new Error(problems.join(' | ') + (problems.length === 1 ? ' ' + doneNote(problems[0]) : ''));
+}
+
+// ---------- phase 1: draft purchase order and draft quotation, fully filled, nothing confirmed ----------
 
 export async function createDrafts(v: VoucherRow, photo: Buffer, state: OdooState, save: Save) {
   const r = refs(v);
@@ -138,164 +170,196 @@ export async function createDrafts(v: VoucherRow, photo: Buffer, state: OdooStat
     [0, 0, { display_type: 'line_note', name: note, [qtyField]: 0 }],
   ];
 
-  if (!state.vendor_id) {
-    let id: number | null | undefined = v.vendor_id;
-    if (!id) {
-      const same = await call<Row[]>('res.partner', 'search_read', {
-        domain: [['name', '=ilike', v.paid_to]], fields: ['name'], limit: 1,
+  const purchaseSide = async () => {
+    if (!state.vendor_id) {
+      let id: number | null | undefined = v.vendor_id;
+      if (!id) {
+        const same = await call<Row[]>('res.partner', 'search_read', {
+          domain: [['name', '=ilike', v.paid_to]], fields: ['name'], limit: 1,
+        });
+        id = same[0]?.id;
+      }
+      if (!id) {
+        [id] = await call('res.partner', 'create', {
+          vals_list: [{ name: v.paid_to, is_company: true, supplier_rank: 1 }],
+        });
+        state.vendor_created = true;
+      }
+      state.vendor_id = id as number;
+      save();
+    }
+
+    if (!state.po_id) {
+      const dup = await call<Row[]>('purchase.order', 'search_read', {
+        domain: [['partner_id', '=', state.vendor_id], ['partner_ref', '=', r.base], ['state', '!=', 'cancel']],
+        fields: ['name'], limit: 1,
       });
-      id = same[0]?.id;
-    }
-    if (!id) {
-      [id] = await call('res.partner', 'create', {
-        vals_list: [{ name: v.paid_to, is_company: true, supplier_rank: 1 }],
+      if (dup.length) {
+        throw new Error(`Odoo already has purchase order ${dup[0].name} for this supplier, invoice and mark. No new one was created.`);
+      }
+      const [id] = await call('purchase.order', 'create', {
+        vals_list: [{
+          partner_id: state.vendor_id,
+          partner_ref: r.base,
+          currency_id: IDS.currency[v.currency],
+          order_line: lines(r.base, 'product_qty', IDS.purchaseTax),
+        }],
       });
-      state.vendor_created = true;
+      state.po_id = id;
+      save();
     }
-    state.vendor_id = id as number;
+    const po = await read('purchase.order', state.po_id!, ['name', 'amount_total']);
+    state.po_name = po.name;
     save();
-  }
-
-  if (!state.po_id) {
-    const dup = await call<Row[]>('purchase.order', 'search_read', {
-      domain: [['partner_id', '=', state.vendor_id], ['partner_ref', '=', r.base], ['state', '!=', 'cancel']],
-      fields: ['name'], limit: 1,
-    });
-    if (dup.length) {
-      throw new Error(`Odoo already has purchase order ${dup[0].name} for this supplier, invoice and mark. Nothing was created.`);
+    if (Math.abs(po.amount_total - v.amount) > 0.005) {
+      throw new Error(`Purchase order ${po.name} shows ${po.amount_total}, not ${v.amount}. Check it in Odoo.`);
     }
-    const [id] = await call('purchase.order', 'create', {
-      vals_list: [{
-        partner_id: state.vendor_id,
-        partner_ref: r.base,
-        currency_id: IDS.currency[v.currency],
-        order_line: lines(r.base, 'product_qty', IDS.purchaseTax),
-      }],
-    });
-    state.po_id = id;
-    save();
-  }
-
-  let po = await read('purchase.order', state.po_id!, ['name', 'state', 'invoice_ids']);
-  state.po_name = po.name;
-  if (po.state !== 'purchase') {
-    if (['draft', 'sent'].includes(po.state)) await call('purchase.order', 'button_confirm', { ids: [state.po_id] });
-    // This company approves every purchase order in a second step (purchase managers only).
-    await call('purchase.order', 'button_approve', { ids: [state.po_id] });
-    po = await read('purchase.order', state.po_id!, ['name', 'state', 'invoice_ids']);
-    save();
-    if (po.state !== 'purchase') {
-      throw new Error(`Purchase order ${po.name} is waiting for approval. The Odoo user behind the API key is not allowed to approve purchases. Approve it in Odoo (or use a purchase manager's API key), then send again.`);
+    if (!state.po_photo) {
+      state.po_photo = await attachPhoto('purchase.order', state.po_id!, v, photo);
+      save();
     }
-  }
+  };
 
-  if (!state.bill_id) {
-    if (!po.invoice_ids.length) {
-      await call('purchase.order', 'action_create_invoice', { ids: [state.po_id] });
-      po = await read('purchase.order', state.po_id!, ['invoice_ids']);
-    }
-    if (!po.invoice_ids.length) throw new Error(`Odoo did not create a bill for ${state.po_name}.`);
-    state.bill_id = po.invoice_ids[0] as number;
-    await call('account.move', 'write', {
-      ids: [state.bill_id], vals: { invoice_date: v.date, ref: r.base },
-    });
-    save();
-  }
-  const bill = await read('account.move', state.bill_id!, ['amount_total']);
-  if (Math.abs(bill.amount_total - v.amount) > 0.005) {
-    throw new Error(`The draft bill for ${state.po_name} shows ${bill.amount_total}, not ${v.amount}. Check it in Odoo.`);
-  }
-
-  if (!state.bill_photo) {
-    state.bill_photo = await attachPhoto(state.bill_id!, v, photo);
-    save();
-  }
-
-  if (!state.so_id) {
-    const [id] = await call('sale.order', 'create', {
-      vals_list: [{
-        partner_id: v.customer_id,
-        client_order_ref: r.sale,
-        pricelist_id: IDS.pricelist[v.currency],
-        order_line: lines(r.sale, 'product_uom_qty', IDS.saleTax),
-      }],
-    });
-    state.so_id = id;
-    save();
-  }
-
-  let so = await read('sale.order', state.so_id!, ['name', 'state', 'invoice_ids']);
-  state.so_name = so.name;
-  if (['draft', 'sent'].includes(so.state)) {
-    await call('sale.order', 'action_confirm', { ids: [state.so_id] });
-  }
-
-  if (!state.inv_id) {
-    if (!so.invoice_ids.length) {
-      const ctx = { active_model: 'sale.order', active_ids: [state.so_id], active_id: state.so_id };
-      const [wizard] = await call('sale.advance.payment.inv', 'create', {
-        vals_list: [{ advance_payment_method: 'delivered' }], context: ctx,
+  const salesSide = async () => {
+    if (!state.so_id) {
+      const dup = await call<Row[]>('sale.order', 'search_read', {
+        domain: [['partner_id', '=', v.customer_id], ['client_order_ref', '=', r.sale], ['state', '!=', 'cancel']],
+        fields: ['name'], limit: 1,
       });
-      await call('sale.advance.payment.inv', 'create_invoices', { ids: [wizard], context: ctx });
-      so = await read('sale.order', state.so_id!, ['invoice_ids']);
+      if (dup.length) {
+        throw new Error(`Odoo already has sales order ${dup[0].name} for this customer and reference. No new one was created.`);
+      }
+      const [id] = await call('sale.order', 'create', {
+        vals_list: [{
+          partner_id: v.customer_id,
+          client_order_ref: r.sale,
+          pricelist_id: IDS.pricelist[v.currency],
+          order_line: lines(r.sale, 'product_uom_qty', IDS.saleTax),
+        }],
+      });
+      state.so_id = id;
+      save();
     }
-    if (!so.invoice_ids.length) throw new Error(`Odoo did not create an invoice for ${state.so_name}.`);
-    state.inv_id = so.invoice_ids[0] as number;
-    await call('account.move', 'write', { ids: [state.inv_id], vals: { invoice_date: v.date } });
+    const so = await read('sale.order', state.so_id!, ['name', 'amount_total']);
+    state.so_name = so.name;
     save();
-  }
+    if (Math.abs(so.amount_total - v.amount) > 0.005) {
+      throw new Error(`Quotation ${so.name} shows ${so.amount_total}, not ${v.amount}. Check it in Odoo.`);
+    }
+    if (!state.so_photo) {
+      state.so_photo = await attachPhoto('sale.order', state.so_id!, v, photo);
+      save();
+    }
+  };
 
-  if (!state.inv_photo) {
-    state.inv_photo = await attachPhoto(state.inv_id!, v, photo);
-    save();
-  }
+  await bothSides(purchaseSide, salesSide, (failed) =>
+    failed.startsWith('Purchase') ? 'The draft quotation was created.' : 'The draft purchase order was created.');
 }
 
-// ---------- phase 2: post the bill, pay it in cash, post the invoice ----------
+// ---------- phase 2 (on request): confirm both orders, bill and pay, invoice ----------
 
-export async function postAndPay(v: VoucherRow, state: OdooState, save: Save) {
+export async function postAndPay(v: VoucherRow, photo: Buffer, state: OdooState, save: Save) {
   const r = refs(v);
 
-  let bill = await read('account.move', state.bill_id!, ['name', 'state', 'payment_state', 'amount_total']);
-  if (bill.state === 'draft') {
-    if (Math.abs(bill.amount_total - v.amount) > 0.005) {
-      throw new Error(`The draft bill total (${bill.amount_total}) no longer matches the voucher (${v.amount}). Check it in Odoo.`);
+  const purchaseSide = async () => {
+    let po = await read('purchase.order', state.po_id!, ['name', 'state', 'invoice_ids']);
+    if (po.state !== 'purchase') {
+      if (['draft', 'sent'].includes(po.state)) await call('purchase.order', 'button_confirm', { ids: [state.po_id] });
+      // This company approves every purchase order in a second step (purchase managers only).
+      await call('purchase.order', 'button_approve', { ids: [state.po_id] });
+      po = await read('purchase.order', state.po_id!, ['name', 'state', 'invoice_ids']);
+      if (po.state !== 'purchase') {
+        throw new Error(`Purchase order ${po.name} is waiting for approval. The Odoo user behind the API key is not allowed to approve purchases. Approve it in Odoo, then try again.`);
+      }
     }
-    await call('account.move', 'action_post', { ids: [state.bill_id] });
-    bill = await read('account.move', state.bill_id!, ['name', 'state', 'payment_state']);
-  }
-  state.bill_name = bill.name;
-  save();
 
-  if (!['paid', 'in_payment'].includes(bill.payment_state)) {
-    const ctx = { active_model: 'account.move', active_ids: [state.bill_id], active_id: state.bill_id };
-    const [wizard] = await call('account.payment.register', 'create', {
-      vals_list: [{
-        journal_id: IDS.cashJournal[v.currency],
-        amount: v.amount,
-        payment_date: v.date,
-        communication: r.memo,
-      }],
-      context: ctx,
-    });
-    await call('account.payment.register', 'action_create_payments', { ids: [wizard], context: ctx });
-  }
-  if (!state.payment_name) {
-    const paid = await read('account.move', state.bill_id!, ['matched_payment_ids']);
-    if (paid.matched_payment_ids.length) {
-      const pay = await read('account.payment', paid.matched_payment_ids[0], ['name']);
-      state.payment_id = pay.id;
-      state.payment_name = pay.name;
+    if (!state.bill_id) {
+      if (!po.invoice_ids.length) {
+        await call('purchase.order', 'action_create_invoice', { ids: [state.po_id] });
+        po = await read('purchase.order', state.po_id!, ['invoice_ids']);
+      }
+      if (!po.invoice_ids.length) throw new Error(`Odoo did not create a bill for ${state.po_name}.`);
+      state.bill_id = po.invoice_ids[0] as number;
+      await call('account.move', 'write', { ids: [state.bill_id], vals: { invoice_date: v.date, ref: r.base } });
+      save();
     }
+    if (!state.bill_photo) {
+      state.bill_photo = await attachPhoto('account.move', state.bill_id!, v, photo);
+      save();
+    }
+
+    let bill = await read('account.move', state.bill_id!, ['name', 'state', 'payment_state', 'amount_total']);
+    if (bill.state === 'draft') {
+      if (Math.abs(bill.amount_total - v.amount) > 0.005) {
+        throw new Error(`The draft bill total (${bill.amount_total}) does not match the voucher (${v.amount}). Check it in Odoo.`);
+      }
+      await call('account.move', 'action_post', { ids: [state.bill_id] });
+      bill = await read('account.move', state.bill_id!, ['name', 'state', 'payment_state']);
+    }
+    state.bill_name = bill.name;
     save();
-  }
 
-  let inv = await read('account.move', state.inv_id!, ['name', 'state']);
-  if (inv.state === 'draft') {
-    await call('account.move', 'action_post', { ids: [state.inv_id] });
-    inv = await read('account.move', state.inv_id!, ['name', 'state']);
-  }
-  state.inv_name = inv.name;
+    if (!['paid', 'in_payment'].includes(bill.payment_state)) {
+      const ctx = { active_model: 'account.move', active_ids: [state.bill_id], active_id: state.bill_id };
+      const [wizard] = await call('account.payment.register', 'create', {
+        vals_list: [{
+          journal_id: IDS.cashJournal[v.currency],
+          amount: v.amount,
+          payment_date: v.date,
+          communication: r.memo,
+        }],
+        context: ctx,
+      });
+      await call('account.payment.register', 'action_create_payments', { ids: [wizard], context: ctx });
+    }
+    if (!state.payment_name) {
+      const paid = await read('account.move', state.bill_id!, ['matched_payment_ids']);
+      if (paid.matched_payment_ids.length) {
+        const pay = await read('account.payment', paid.matched_payment_ids[0], ['name']);
+        state.payment_id = pay.id;
+        state.payment_name = pay.name;
+      }
+      save();
+    }
+  };
+
+  const salesSide = async () => {
+    let so = await read('sale.order', state.so_id!, ['name', 'state', 'invoice_ids']);
+    if (['draft', 'sent'].includes(so.state)) {
+      await call('sale.order', 'action_confirm', { ids: [state.so_id] });
+    }
+    if (!state.inv_id) {
+      if (!so.invoice_ids.length) {
+        const ctx = { active_model: 'sale.order', active_ids: [state.so_id], active_id: state.so_id };
+        const [wizard] = await call('sale.advance.payment.inv', 'create', {
+          vals_list: [{ advance_payment_method: 'delivered' }], context: ctx,
+        });
+        await call('sale.advance.payment.inv', 'create_invoices', { ids: [wizard], context: ctx });
+        so = await read('sale.order', state.so_id!, ['invoice_ids']);
+      }
+      if (!so.invoice_ids.length) throw new Error(`Odoo did not create an invoice for ${state.so_name}.`);
+      state.inv_id = so.invoice_ids[0] as number;
+      await call('account.move', 'write', { ids: [state.inv_id], vals: { invoice_date: v.date } });
+      save();
+    }
+    if (!state.inv_photo) {
+      state.inv_photo = await attachPhoto('account.move', state.inv_id!, v, photo);
+      save();
+    }
+    let inv = await read('account.move', state.inv_id!, ['name', 'state', 'amount_total']);
+    if (inv.state === 'draft') {
+      if (Math.abs(inv.amount_total - v.amount) > 0.005) {
+        throw new Error(`The draft invoice total (${inv.amount_total}) does not match the voucher (${v.amount}). Check it in Odoo.`);
+      }
+      await call('account.move', 'action_post', { ids: [state.inv_id] });
+      inv = await read('account.move', state.inv_id!, ['name', 'state']);
+    }
+    state.inv_name = inv.name;
+    save();
+  };
+
+  await bothSides(purchaseSide, salesSide, (failed) =>
+    failed.startsWith('Purchase') ? 'The sales side was confirmed and invoiced.' : 'The purchase side was confirmed, billed and paid.');
   state.posted = true;
   save();
 }
@@ -317,7 +381,7 @@ export function links(state: OdooState) {
 export type Check = { item: string; ok: boolean; expected: string; found: string };
 
 /** Reads the voucher's documents back from Odoo and compares them with what was paid. */
-export async function checkVoucher(v: VoucherRow, state: OdooState, expectPosted: boolean): Promise<Check[]> {
+export async function checkVoucher(v: VoucherRow, state: OdooState, expectPosted: boolean, photo: Buffer | null): Promise<Check[]> {
   const r = refs(v);
   const checks: Check[] = [];
   const add = (item: string, expected: unknown, found: unknown, ok = String(expected) === String(found)) =>
@@ -329,26 +393,44 @@ export async function checkVoucher(v: VoucherRow, state: OdooState, expectPosted
     return rows[0] ?? null;
   };
 
+  const stateOk = (found: string) => (expectPosted ? found === 'purchase' || found === 'sale' : found !== 'cancel');
+  const stage = expectPosted ? 'confirmed' : 'draft, or confirmed by hand';
+
   const po = await one('purchase.order', state.po_id, ['name', 'state', 'amount_total', 'partner_ref', 'partner_id', 'currency_id']);
   add('Purchase order exists', 'yes', po ? 'yes' : 'no');
   if (po) {
-    add(`${po.name} state`, 'purchase', po.state);
+    add(`${po.name} state`, stage, po.state, stateOk(po.state));
     add(`${po.name} total`, v.amount, po.amount_total, near(po.amount_total, v.amount));
+    add(`${po.name} supplier`, state.vendor_id, po.partner_id?.[0]);
     add(`${po.name} vendor reference`, r.base, po.partner_ref);
     add(`${po.name} currency`, v.currency, po.currency_id?.[1]);
   }
 
-  const bill = await one('account.move', state.bill_id, ['name', 'state', 'amount_total', 'payment_state', 'ref', 'invoice_date']);
-  add('Vendor bill exists', 'yes', bill ? 'yes' : 'no');
-  if (bill) {
-    add('Vendor bill total', v.amount, bill.amount_total, near(bill.amount_total, v.amount));
-    add('Vendor bill date', v.date, bill.invoice_date);
-    add('Vendor bill state', expectPosted ? 'posted' : 'draft', bill.state);
-    if (expectPosted) add('Vendor bill payment', 'paid', bill.payment_state, ['paid', 'in_payment'].includes(bill.payment_state));
+  const so = await one('sale.order', state.so_id, ['name', 'state', 'amount_total', 'client_order_ref', 'partner_id', 'currency_id']);
+  add('Sales order exists', 'yes', so ? 'yes' : 'no');
+  if (so) {
+    add(`${so.name} state`, stage, so.state, stateOk(so.state));
+    add(`${so.name} total`, v.amount, so.amount_total, near(so.amount_total, v.amount));
+    add(`${so.name} customer`, v.customer_id, so.partner_id?.[0]);
+    add(`${so.name} customer reference`, r.sale, so.client_order_ref);
+    add(`${so.name} currency`, v.currency, so.currency_id?.[1]);
   }
 
+  // Bill, payment and invoice only exist once the orders are confirmed.
+  if (expectPosted || state.bill_id) {
+    const bill = await one('account.move', state.bill_id, ['name', 'state', 'amount_total', 'payment_state', 'invoice_date']);
+    add('Vendor bill exists', 'yes', bill ? 'yes' : 'no');
+    if (bill) {
+      add('Vendor bill total', v.amount, bill.amount_total, near(bill.amount_total, v.amount));
+      add('Vendor bill date', v.date, bill.invoice_date);
+      if (expectPosted) {
+        add('Vendor bill state', 'posted', bill.state);
+        add('Vendor bill payment', 'paid', bill.payment_state, ['paid', 'in_payment'].includes(bill.payment_state));
+      }
+    }
+  }
   if (expectPosted) {
-    const pay = await one('account.payment', state.payment_id, ['name', 'amount', 'memo', 'journal_id', 'state']);
+    const pay = await one('account.payment', state.payment_id, ['name', 'amount', 'memo', 'journal_id']);
     add('Cash payment exists', 'yes', pay ? 'yes' : 'no');
     if (pay) {
       add(`${pay.name} amount`, v.amount, pay.amount, near(pay.amount, v.amount));
@@ -356,22 +438,30 @@ export async function checkVoucher(v: VoucherRow, state: OdooState, expectPosted
       add(`${pay.name} journal`, IDS.cashJournal[v.currency], pay.journal_id?.[0]);
     }
   }
-
-  const so = await one('sale.order', state.so_id, ['name', 'state', 'amount_total', 'client_order_ref', 'partner_id']);
-  add('Sales order exists', 'yes', so ? 'yes' : 'no');
-  if (so) {
-    add(`${so.name} state`, 'sale', so.state);
-    add(`${so.name} total`, v.amount, so.amount_total, near(so.amount_total, v.amount));
-    add(`${so.name} customer`, v.customer_id, so.partner_id?.[0]);
-    add(`${so.name} customer reference`, r.sale, so.client_order_ref);
+  if (expectPosted || state.inv_id) {
+    const inv = await one('account.move', state.inv_id, ['name', 'state', 'amount_total', 'partner_id']);
+    add('Customer invoice exists', 'yes', inv ? 'yes' : 'no');
+    if (inv) {
+      add('Customer invoice total', v.amount, inv.amount_total, near(inv.amount_total, v.amount));
+      add('Customer invoice customer', v.customer_id, inv.partner_id?.[0]);
+      if (expectPosted) add('Customer invoice state', 'posted', inv.state);
+    }
   }
 
-  const inv = await one('account.move', state.inv_id, ['name', 'state', 'amount_total', 'partner_id']);
-  add('Customer invoice exists', 'yes', inv ? 'yes' : 'no');
-  if (inv) {
-    add('Customer invoice total', v.amount, inv.amount_total, near(inv.amount_total, v.amount));
-    add('Customer invoice customer', v.customer_id, inv.partner_id?.[0]);
-    add('Customer invoice state', expectPosted ? 'posted' : 'draft', inv.state);
+  // The photo on each document must be byte-for-byte the signed voucher photo.
+  const attached = ([['purchase order', state.po_photo], ['quotation', state.so_photo],
+    ['vendor bill', state.bill_photo], ['customer invoice', state.inv_photo]] as const).filter(([, id]) => id);
+  if (photo && attached.length) {
+    const sha1 = photoSha1(photo);
+    const rows = await call<Row[]>('ir.attachment', 'search_read', {
+      domain: [['id', 'in', attached.map(([, id]) => id)]], fields: ['checksum', 'file_size'],
+    });
+    for (const [where, id] of attached) {
+      const row = rows.find((x) => x.id === id);
+      add(`Photo on ${where}`, `identical, ${photo.length} bytes`,
+        row ? (row.checksum === sha1 ? `identical, ${row.file_size} bytes` : `different file, ${row.file_size} bytes`) : 'missing',
+        row?.checksum === sha1);
+    }
   }
   return checks;
 }
