@@ -139,6 +139,12 @@ export function DeveloperDashboard({ name }: { name: string }) {
                   {current.status === "paid" && (
                     <a className="btn quiet" href={`/api/vouchers/${current.id}/photo`} target="_blank" rel="noopener">Signed voucher photo</a>
                   )}
+                  {current.status === "paid" && (current.odoo_status === "failed" || !current.odoo_status) && (
+                    <button className="btn quiet" onClick={async () => {
+                      try { await api(`/api/vouchers/${current.id}/odoo`, { post: false }); toast("Sending the drafts to Odoo again."); setChecks(null); }
+                      catch (err) { toast((err as Error).message); }
+                    }}>Send to Odoo again</button>
+                  )}
                   {current.odoo_status && current.odoo_status !== "running" && (
                     <button className="btn quiet" disabled={checking} onClick={() => runCheck(current)}>
                       {checking ? "Checking Odoo…" : "Check against Odoo"}

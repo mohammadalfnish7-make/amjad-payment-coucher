@@ -161,7 +161,39 @@ async function bothSides(purchase: () => Promise<void>, sales: () => Promise<voi
   if (problems.length) throw new Error(problems.join(' | ') + (problems.length === 1 ? ' ' + doneNote(problems[0]) : ''));
 }
 
-// ---------- phase 1: draft purchase order and draft quotation, fully filled, nothing confirmed ----------
+/** Quotation -> sales order -> draft customer invoice with the voucher photo. Safe to run again. */
+async function confirmAndInvoice(v: VoucherRow, photo: Buffer, state: OdooState, save: Save) {
+  let so = await read('sale.order', state.so_id!, ['name', 'state', 'invoice_ids']);
+  if (['draft', 'sent'].includes(so.state)) {
+    await call('sale.order', 'action_confirm', { ids: [state.so_id] });
+    so = await read('sale.order', state.so_id!, ['name', 'state', 'invoice_ids']);
+    if (so.state !== 'sale') throw new Error(`Quotation ${so.name} could not be confirmed (it is "${so.state}"). Check it in Odoo.`);
+  }
+  if (!state.inv_id) {
+    if (!so.invoice_ids.length) {
+      const ctx = { active_model: 'sale.order', active_ids: [state.so_id], active_id: state.so_id };
+      const [wizard] = await call('sale.advance.payment.inv', 'create', {
+        vals_list: [{ advance_payment_method: 'delivered' }], context: ctx,
+      });
+      await call('sale.advance.payment.inv', 'create_invoices', { ids: [wizard], context: ctx });
+      so = await read('sale.order', state.so_id!, ['invoice_ids']);
+    }
+    if (!so.invoice_ids.length) throw new Error(`Odoo did not create an invoice for ${state.so_name}.`);
+    state.inv_id = so.invoice_ids[0] as number;
+    await call('account.move', 'write', { ids: [state.inv_id], vals: { invoice_date: v.date } });
+    save();
+  }
+  const inv = await read('account.move', state.inv_id!, ['amount_total', 'state']);
+  if (inv.state === 'draft' && Math.abs(inv.amount_total - v.amount) > 0.005) {
+    throw new Error(`The draft invoice for ${state.so_name} shows ${inv.amount_total}, not ${v.amount}. Check it in Odoo.`);
+  }
+  if (!state.inv_photo) {
+    state.inv_photo = await attachPhoto('account.move', state.inv_id!, v, photo);
+    save();
+  }
+}
+
+// ---------- phase 1: draft purchase order; sales order confirmed with a draft invoice ----------
 
 export async function createDrafts(v: VoucherRow, photo: Buffer, state: OdooState, save: Save) {
   const r = refs(v);
@@ -246,14 +278,12 @@ export async function createDrafts(v: VoucherRow, photo: Buffer, state: OdooStat
     if (Math.abs(so.amount_total - v.amount) > 0.005) {
       throw new Error(`Quotation ${so.name} shows ${so.amount_total}, not ${v.amount}. Check it in Odoo.`);
     }
-    if (!state.so_photo) {
-      state.so_photo = await attachPhoto('sale.order', state.so_id!, v, photo);
-      save();
-    }
+    // Confirm the quotation into a sales order, create its draft invoice, and put the photo on the invoice.
+    await confirmAndInvoice(v, photo, state, save);
   };
 
   await bothSides(purchaseSide, salesSide, (failed) =>
-    failed.startsWith('Purchase') ? 'The draft quotation was created.' : 'The draft purchase order was created.');
+    failed.startsWith('Purchase') ? 'The sales order and draft invoice were created.' : 'The draft purchase order was created.');
 }
 
 // ---------- phase 2 (on request): confirm both orders, bill and pay, invoice ----------
@@ -324,28 +354,7 @@ export async function postAndPay(v: VoucherRow, photo: Buffer, state: OdooState,
   };
 
   const salesSide = async () => {
-    let so = await read('sale.order', state.so_id!, ['name', 'state', 'invoice_ids']);
-    if (['draft', 'sent'].includes(so.state)) {
-      await call('sale.order', 'action_confirm', { ids: [state.so_id] });
-    }
-    if (!state.inv_id) {
-      if (!so.invoice_ids.length) {
-        const ctx = { active_model: 'sale.order', active_ids: [state.so_id], active_id: state.so_id };
-        const [wizard] = await call('sale.advance.payment.inv', 'create', {
-          vals_list: [{ advance_payment_method: 'delivered' }], context: ctx,
-        });
-        await call('sale.advance.payment.inv', 'create_invoices', { ids: [wizard], context: ctx });
-        so = await read('sale.order', state.so_id!, ['invoice_ids']);
-      }
-      if (!so.invoice_ids.length) throw new Error(`Odoo did not create an invoice for ${state.so_name}.`);
-      state.inv_id = so.invoice_ids[0] as number;
-      await call('account.move', 'write', { ids: [state.inv_id], vals: { invoice_date: v.date } });
-      save();
-    }
-    if (!state.inv_photo) {
-      state.inv_photo = await attachPhoto('account.move', state.inv_id!, v, photo);
-      save();
-    }
+    await confirmAndInvoice(v, photo, state, save);
     let inv = await read('account.move', state.inv_id!, ['name', 'state', 'amount_total']);
     if (inv.state === 'draft') {
       if (Math.abs(inv.amount_total - v.amount) > 0.005) {
@@ -409,7 +418,7 @@ export async function checkVoucher(v: VoucherRow, state: OdooState, expectPosted
   const so = await one('sale.order', state.so_id, ['name', 'state', 'amount_total', 'client_order_ref', 'partner_id', 'currency_id']);
   add('Sales order exists', 'yes', so ? 'yes' : 'no');
   if (so) {
-    add(`${so.name} state`, stage, so.state, stateOk(so.state));
+    add(`${so.name} state`, 'sale (confirmed)', so.state, so.state === 'sale');
     add(`${so.name} total`, v.amount, so.amount_total, near(so.amount_total, v.amount));
     add(`${so.name} customer`, v.customer_id, so.partner_id?.[0]);
     add(`${so.name} customer reference`, r.sale, so.client_order_ref);
@@ -438,13 +447,14 @@ export async function checkVoucher(v: VoucherRow, state: OdooState, expectPosted
       add(`${pay.name} journal`, IDS.cashJournal[v.currency], pay.journal_id?.[0]);
     }
   }
-  if (expectPosted || state.inv_id) {
+  {
     const inv = await one('account.move', state.inv_id, ['name', 'state', 'amount_total', 'partner_id']);
     add('Customer invoice exists', 'yes', inv ? 'yes' : 'no');
     if (inv) {
       add('Customer invoice total', v.amount, inv.amount_total, near(inv.amount_total, v.amount));
       add('Customer invoice customer', v.customer_id, inv.partner_id?.[0]);
-      if (expectPosted) add('Customer invoice state', 'posted', inv.state);
+      add('Customer invoice state', expectPosted ? 'posted' : 'draft, or posted by hand', inv.state,
+        expectPosted ? inv.state === 'posted' : inv.state !== 'cancel');
     }
   }
 

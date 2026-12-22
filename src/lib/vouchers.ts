@@ -148,7 +148,7 @@ async function runTraced(id: number, opts: { post: boolean; actor: string; reaso
   const willPost = opts.post || config().autoPost;
   audit({
     kind: "odoo.run.start", actor: opts.actor,
-    summary: `Send to Odoo started (${opts.reason}); ${willPost ? "will confirm, post and pay" : "drafts only, nothing confirmed"}`,
+    summary: `Send to Odoo started (${opts.reason}); ${willPost ? "will confirm, post and pay" : "draft purchase order, confirmed sales order, draft invoice"}`,
     detail: { reason: opts.reason, post: willPost, auto_post_setting: config().autoPost, already_created: state },
   });
   const save = (status: VoucherRow["odoo_status"] = "running", error: string | null = null) => {
@@ -166,7 +166,7 @@ async function runTraced(id: number, opts: { post: boolean; actor: string; reaso
     } else save("drafts");
     audit({
       kind: "odoo.run.end",
-      summary: willPost ? "Confirmed, posted and paid in Odoo" : "Draft purchase order and draft quotation created in Odoo, waiting for Amjad to confirm",
+      summary: willPost ? "Confirmed, posted and paid in Odoo" : "Draft purchase order created; quotation confirmed into a sales order with a draft invoice and the voucher photo",
       detail: { documents: state },
     });
   } catch (err) {

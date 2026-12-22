@@ -127,12 +127,12 @@ export function OdooLine({ v }: { v: Voucher }) {
     [v.odoo_status === "posted" ? "Purchase order" : "Draft purchase order", o.po, o.links.po],
     [o.bill ? "Vendor bill" : "Draft vendor bill", o.bill, o.links.bill],
     ["Cash payment", o.payment, o.links.payment],
-    [v.odoo_status === "posted" ? "Sales order" : "Draft quotation", o.so, o.links.so],
+    ["Sales order", o.so, o.links.so],
     [o.invoice ? "Customer invoice" : "Draft customer invoice", o.invoice, o.links.invoice],
   ] as const).filter(([, , href]) => href);
   const labels: Record<string, string> = {
     running: "Sending to Odoo…",
-    drafts: "In Odoo as drafts, filled in and waiting to be confirmed there",
+    drafts: "In Odoo: draft purchase order, sales order confirmed, draft invoice with the photo",
     posted: "Confirmed, posted and paid in Odoo",
     failed: `Odoo stopped: ${v.odoo_error}`,
   };
