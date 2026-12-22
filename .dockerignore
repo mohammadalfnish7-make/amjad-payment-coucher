@@ -1,0 +1,12 @@
+node_modules
+.next
+.git
+storage
+data
+*.md
+.claude
+.env
+.DS_Store
+tsconfig.tsbuildinfo
+# Postman collection with a Maytapi API key inside
+maytapi.json

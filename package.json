@@ -1,0 +1,23 @@
+{
+  "name": "payment-vouchers",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Payment voucher desk: Ameer prepares vouchers, Amjad is alerted, pays them and sends them to Odoo.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "next": "16.5.1",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "^5"
+  },
+  "engines": { "node": ">=22.13" }
+}
