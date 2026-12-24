@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Voucher } from "@/lib/types";
-import { OdooLine, TopBar, api, money, useToast, useVouchers, voucherNo } from "./shared";
+import { OdooLine, TopBar, api, howPaid, money, useToast, useVouchers, voucherNo } from "./shared";
 
 type Entry = {
   id: number; at: string; voucher_id: number | null; run_id: string | null;
@@ -26,7 +26,7 @@ function attention(v: Voucher): string | null {
 }
 
 const stage = (v: Voucher) =>
-  v.status === "waiting" ? "Waiting for cash"
+  v.status === "waiting" ? "Waiting for payment"
     : v.odoo_status === "posted" ? "Complete"
     : v.odoo_status === "drafts" ? "Drafts in Odoo"
     : v.odoo_status === "running" ? "Sending to Odoo"
@@ -122,7 +122,7 @@ export function DeveloperDashboard({ name }: { name: string }) {
           <section className="timeline">
             {current && (
               <div className="vcard">
-                <h3>{voucherNo(current.id)}: {current.currency} {money(current.amount)} cash to {current.paid_to}</h3>
+                <h3>{voucherNo(current.id)}: {current.currency} {money(current.amount)} {howPaid(current)} to {current.paid_to}</h3>
                 <dl>
                   <div><dt>Invoice</dt><dd>{current.invoice_no}</dd></div>
                   <div><dt>Mark</dt><dd>{current.mark}</dd></div>

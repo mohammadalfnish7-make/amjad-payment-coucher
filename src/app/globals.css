@@ -183,25 +183,48 @@ button, input, select { font: inherit; color: inherit; }
 .payform img[hidden] { display: none; }
 
 /* ---------- the voucher sheet (sizes follow the sheet width, so screen and paper match) ---------- */
-.sheet-inner { padding: 6cqw 8cqw; font-family: Cambria, Georgia, 'Times New Roman', serif; font-size: 1.8cqw; color: #000; height: 100%; display: flex; flex-direction: column; }
+.sheet-inner {
+  --navy: #1d1746;            /* the letterhead's colour */
+  --cell: #c8cadb;
+  padding: 6cqw 7.5cqw; height: 100%; display: flex; flex-direction: column;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact;   /* keep the label shading on paper */
+  font-family: var(--font-montserrat), 'Segoe UI', Arial, sans-serif; font-size: 1.72cqw; line-height: 1.35; color: #15151f;
+}
 .sheet-head { width: 100%; display: block; }
-.sheet-title { font-family: Cambria, Georgia, serif; font-weight: 700; font-size: 2.7cqw; text-align: center; margin: 7cqw 0 5cqw; letter-spacing: 0; }
-.sheet-meta { align-self: flex-end; width: 42%; display: grid; gap: 1.6cqw; margin-bottom: 4cqw; }
-.sheet-row { display: flex; align-items: baseline; gap: 1.2cqw; margin-bottom: 4.6cqw; position: relative; }
-.sheet-row i { position: absolute; right: 0; top: 100%; font-size: 1.45cqw; }
-.sheet-row.split { justify-content: space-between; }
-.sheet-row.split span { display: flex; align-items: baseline; gap: 1.2cqw; }
-.fill { flex: 1; border-bottom: 0.15cqw solid #000; padding: 0 1.2cqw 0.2cqw; font-weight: 400; min-height: 1.3em; overflow-wrap: anywhere; }
-.fill.short { flex: 0 0 18cqw; }
-.fill.mid { flex: 0 0 34cqw; }
-.sheet-meta .fill { flex: 1; }
-.sheet-meta div { display: flex; gap: 1cqw; align-items: baseline; }
-.sheet-sign { display: grid; grid-template-columns: 1fr 1.25fr; gap: 6cqw; margin-top: 3cqw; }
-.sheet-sign > div { display: flex; flex-direction: column; }
-.sheet-sign > div:first-child { justify-content: flex-end; }
-.id-box { border: 0.15cqw solid #777; height: 22cqw; margin: 1.5cqw 0 2cqw; display: grid; place-items: center; color: #999; font-size: 1.45cqw; }
-.sheet-foot { display: flex; justify-content: space-between; padding-right: 9cqw; }
-.sign-line { display: block; border-bottom: 0.15cqw solid #000; height: 9cqw; }
+/* a border, not a background: browsers drop backgrounds when printing unless told otherwise */
+.sheet-rule { height: 0; border-top: 0.35cqw solid var(--navy); margin: 2.4cqw 0 3.4cqw; }
+
+.sheet-top { display: flex; justify-content: space-between; align-items: center; gap: 3cqw; margin-bottom: 3cqw; }
+.sheet-title { font-size: 3.5cqw; font-weight: 700; color: var(--navy); margin: 0; letter-spacing: -0.01em; line-height: 1.1; }
+.sheet-meta { border-collapse: collapse; min-width: 36%; }
+.sheet-meta th, .sheet-meta td { border: 0.14cqw solid var(--cell); padding: 0.9cqw 1.3cqw; text-align: left; }
+.sheet-meta th { background: #f0f1f8; font-weight: 500; color: #45455c; font-size: 1.5cqw; white-space: nowrap; }
+.sheet-meta td { font-weight: 600; min-width: 17cqw; font-variant-numeric: tabular-nums; }
+
+.sheet-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.sheet-table th, .sheet-table td { border: 0.14cqw solid var(--cell); padding: 1.55cqw 1.5cqw; text-align: left; vertical-align: middle; overflow-wrap: anywhere; }
+.sheet-table th { background: #f0f1f8; font-weight: 500; color: #45455c; font-size: 1.5cqw; }
+.sheet-table td.mark, .sheet-table td.invoice { font-weight: 600; }
+.sheet-table td.invoice { font-size: 1.95cqw; }
+.sheet-table td.amount { font-size: 2.5cqw; font-weight: 700; color: var(--navy); font-variant-numeric: tabular-nums; }
+
+/* the signature area sits lower on the page, with a large box for the receiver's ID */
+.sheet-sign { display: grid; grid-template-columns: 1fr 45.3cqw; gap: 6cqw; margin-top: 9cqw; }
+.sign-block { display: flex; flex-direction: column; }
+.sign-block h3 { font-size: 1.6cqw; font-weight: 600; color: var(--navy); margin: 0 0 1.2cqw; letter-spacing: 0; }
+/* one text line is about 2.3cqw: the authoriser signs five lines under the heading */
+.sign-space { flex: none; height: 11.6cqw; border-bottom: 0.14cqw solid #15151f; }
+/* the receiver's mobile number and signature stay at the foot of the page */
+.sign-space.short { height: 10cqw; }
+/* "Received by" and the ID box start four lines lower than "Authorized by" */
+.sign-block.received { margin-top: 9.2cqw; }
+/* "Authorized by" and its signature line sit six lines lower */
+.sign-block.authorized { margin-top: 13.8cqw; }
+.sign-caption { font-size: 1.35cqw; color: #55556b; padding-top: 0.6cqw; }
+.sign-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 3cqw; }
+.id-box { border: 0.14cqw dashed #8d8fa6; border-radius: 1.6cqw;
+  /* an Emirates ID card is 85.6 x 54 mm; on A4 this box prints at 95 x 60 mm, a little larger all round */
+  width: 45.3cqw; height: 28.6cqw; display: grid; place-items: center; color: #9a9bb0; font-size: 1.4cqw; }
 
 @media (max-width: 52rem) {
   .desk { grid-template-columns: 1fr; }

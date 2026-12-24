@@ -8,7 +8,8 @@ export type VoucherRow = {
   date: string;            // YYYY-MM-DD
   amount: number;
   currency: Currency;
-  method: string;          // Cash (only method for now)
+  method: "Cash" | "Cheque";
+  cheque_date: string | null;   // YYYY-MM-DD, the date written on the cheque (Cheque only)
   paid_to: string;         // supplier name
   invoice_no: string;      // "On account of"
   mark: string;            // customer mark, e.g. TL4455
@@ -56,6 +57,6 @@ export type Voucher = Omit<VoucherRow, "odoo_state" | "last_change"> & {
 export type Partner = { id: number; name: string; place: string };
 
 export type VoucherInput = Pick<VoucherRow,
-  "date" | "amount" | "currency" | "paid_to" | "invoice_no" | "mark" | "vendor_id" | "customer_id"> & {
+  "date" | "amount" | "currency" | "method" | "cheque_date" | "paid_to" | "invoice_no" | "mark" | "vendor_id" | "customer_id"> & {
   customer_name: string;
 };

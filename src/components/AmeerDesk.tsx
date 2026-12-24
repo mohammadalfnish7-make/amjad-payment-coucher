@@ -10,6 +10,7 @@ import {
 const blank = () => ({
   paid_to: "", customer: "", amount: "", currency: "AED" as "AED" | "USD",
   invoice_no: "", mark: "", date: todayIso(),
+  method: "Cash" as "Cash" | "Cheque", cheque_date: "",
 });
 
 export function AmeerDesk({ name }: { name: string }) {
@@ -39,6 +40,7 @@ export function AmeerDesk({ name }: { name: string }) {
   const draft: SheetData = {
     date: form.date, amount: Number(form.amount.replace(/,/g, "")), currency: form.currency,
     paid_to: form.paid_to.trim(), invoice_no: form.invoice_no.trim(), mark: form.mark.trim().toUpperCase(),
+    method: form.method, cheque_date: form.method === "Cheque" ? form.cheque_date : null,
   };
 
   // Print once the saved voucher (with its number) is on the sheet, then go back to the form.
@@ -53,6 +55,7 @@ export function AmeerDesk({ name }: { name: string }) {
     setForm({
       paid_to: v.paid_to, customer: v.customer_name ?? "", amount: String(v.amount), currency: v.currency,
       invoice_no: v.invoice_no, mark: v.mark, date: v.date,
+      method: v.method, cheque_date: v.cheque_date ?? "",
     });
     setVendor(v.vendor_id ? { id: v.vendor_id, name: v.paid_to, place: "" } : null);
     setCustomer(v.customer_id ? { id: v.customer_id, name: v.customer_name ?? "", place: "" } : null);
@@ -167,10 +170,20 @@ export function AmeerDesk({ name }: { name: string }) {
                 <input type="date" value={form.date} onChange={(e) => set({ date: e.target.value })} />
                 <small>{errors.date}</small>
               </label>
-              <label className="field"><span>Method</span>
-                <input value="Cash" disabled />
+              <label className={field("method")}><span>Method</span>
+                <select value={form.method} onChange={(e) => set({ method: e.target.value as "Cash" | "Cheque" })}>
+                  <option>Cash</option><option>Cheque</option>
+                </select>
+                <small>{errors.method}</small>
               </label>
             </div>
+            {form.method === "Cheque" && (
+              <label className={field("cheque_date")}><span>Cheque date</span>
+                <input type="date" value={form.cheque_date} onChange={(e) => set({ cheque_date: e.target.value })} />
+                <em className="hint">The date written on the cheque. It is printed on the voucher.</em>
+                <small>{errors.cheque_date}</small>
+              </label>
+            )}
             <p className="formnote" role="alert">{note}</p>
             <button className="btn" disabled={busy}>{editing ? "Save changes and print again" : "Print and send to Amjad"}</button>
           </form>

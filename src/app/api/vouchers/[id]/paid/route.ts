@@ -41,7 +41,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const paid = markPaid(row, ref, counter, photo);
   audit({
     kind: "voucher.paid", actor, voucherId: id,
-    summary: `Cash handed over: ${row.currency} ${row.amount.toFixed(2)} to ${row.paid_to}, group reference #${ref}`,
+    summary: `${row.method === "Cheque" ? `Cheque (dated ${row.cheque_date})` : "Cash"} handed over: ${row.currency} ${row.amount.toFixed(2)} to ${row.paid_to}, group reference #${ref}`,
     detail: {
       group_ref: ref, counter, suggested_ref: body.suggested_ref ?? null, version_paid: row.version,
       photo_sha256: crypto.createHash("sha256").update(photo).digest("hex"), photo_bytes: photo.length,

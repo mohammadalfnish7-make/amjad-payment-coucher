@@ -89,7 +89,7 @@ export function failureMessage(e: { kind: string; summary: string; voucher_id: n
     ? db().prepare("SELECT * FROM vouchers WHERE id = ?").get(e.voucher_id) as VoucherRow | undefined
     : undefined;
   if (v) {
-    lines.push(`PV-${String(v.id).padStart(4, "0")}: ${v.currency} ${v.amount.toFixed(2)} cash to ${v.paid_to}`);
+    lines.push(`PV-${String(v.id).padStart(4, "0")}: ${v.currency} ${v.amount.toFixed(2)} ${v.method === "Cheque" ? "by cheque" : "cash"} to ${v.paid_to}`);
     lines.push(`Invoice ${v.invoice_no}, mark ${v.mark}${v.group_ref ? `, #${v.group_ref}` : ""}`);
   }
   lines.push(`What happened: ${e.summary}`);

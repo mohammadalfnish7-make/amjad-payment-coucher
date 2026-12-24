@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Voucher } from "@/lib/types";
 import {
-  ChangeNote, OdooLine, StatusChip, TopBar, VoucherSheet, api, clock, money, useToast, useVouchers, voucherNo,
+  ChangeNote, OdooLine, StatusChip, TopBar, VoucherSheet, api, clock, howPaid, money, useToast, useVouchers, voucherNo,
 } from "./shared";
 
 const MAX_PHOTO_BYTES = 7_000_000;
@@ -55,7 +55,7 @@ export function AmjadQueue({ name }: { name: string }) {
 
   const { vouchers, live, reload } = useVouchers((type, v) => {
     if (type === "waiting") {
-      const text = `${v.currency} ${money(v.amount)} cash to ${v.paid_to}`;
+      const text = `${v.currency} ${money(v.amount)} ${howPaid(v)} to ${v.paid_to}`;
       setFreshId(v.id);
       toast(`New voucher: ${text}`);
       chime();
@@ -137,7 +137,7 @@ export function AmjadQueue({ name }: { name: string }) {
         {waiting.map((v) => (
           <article key={v.id} className={`due${v.id === freshId ? " fresh" : ""}`}>
             <div>
-              <div className="sum">{money(v.amount)} <small>{v.currency} cash</small></div>
+              <div className="sum">{money(v.amount)} <small>{v.currency} {howPaid(v)}</small></div>
               <div className="to">{v.paid_to}</div>
               <div className="ref">
                 {voucherNo(v.id)}{v.version > 1 ? ` version ${v.version}` : ""}, invoice {v.invoice_no}, mark {v.mark}, printed {clock(v.created_at)} by {v.created_by}
@@ -174,7 +174,7 @@ export function AmjadQueue({ name }: { name: string }) {
                       {(v.odoo_status === "failed" || !v.odoo_status) && (
                         <button className="btn quiet" onClick={() => sendToOdoo(v, false)}>Send to Odoo again</button>
                       )}
-                      {v.odoo_status === "drafts" && (
+                      {v.odoo_status === "drafts" && v.method === "Cash" && (
                         <button className="btn quiet" onClick={() => sendToOdoo(v, true)}>Confirm, post and pay from here</button>
                       )}
                     </span>
@@ -254,7 +254,7 @@ function PayDialog({ v, onClose, onPaid }: { v: Voucher; onClose: () => void; on
     <div className="modal">
       <div>
         <form className="payform" onSubmit={submit} noValidate>
-          <h3>{v.currency} {money(v.amount)} to {v.paid_to}</h3>
+          <h3>{v.currency} {money(v.amount)} {howPaid(v)} to {v.paid_to}</h3>
           <ChangeNote v={v} />
           <label className="field"><span>Photo of the signed voucher</span>
             <input type="file" accept="image/*" onChange={(e) => choose(e.target.files?.[0])} />

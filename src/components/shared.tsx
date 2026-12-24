@@ -60,40 +60,71 @@ export function amountInWords(amount: number, currency: string) {
 
 // ---------- the printed voucher, laid out like the Word template ----------
 
-export type SheetData = Pick<Voucher, "date" | "amount" | "currency" | "paid_to" | "invoice_no" | "mark"> & { id?: number; version?: number };
+export type SheetData = Pick<Voucher, "date" | "amount" | "currency" | "paid_to" | "invoice_no" | "mark"> & {
+  id?: number; version?: number; method?: "Cash" | "Cheque"; cheque_date?: string | null;
+};
+
+/** "cash" or "by cheque dated 24/12/2026", for sentences about a voucher. */
+export const howPaid = (v: { method?: string; cheque_date?: string | null }) =>
+  v.method === "Cheque" ? `by cheque${v.cheque_date ? ` dated ${dmy(v.cheque_date)}` : ""}` : "cash";
 
 /** Voucher number as printed; edited vouchers carry their version so old paper copies are recognisable. */
 export const printedNo = (v: { id?: number; version?: number }) =>
   v.id ? voucherNo(v.id) + ((v.version ?? 1) > 1 ? ` v${v.version}` : "") : "";
 
 export function VoucherSheet({ v }: { v: SheetData }) {
-  const Fill = ({ value, size = "" }: { value: string; size?: string }) =>
-    <span className={`fill ${size}`}>{value || "\u00a0"}</span>;
+  const amount = v.amount > 0 ? `${v.currency} ${money(v.amount)}` : "";
   return (
     <div className="sheet" aria-label="Voucher">
       <div className="sheet-inner">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img className="sheet-head" src="/letterhead.png" alt="Karam Al Oud Perfumes Co. LLC" />
-        <h2 className="sheet-title">Payment Voucher</h2>
-        <div className="sheet-meta">
-          <div><b>Payment Voucher No:</b> <Fill value={printedNo(v)} size="short" /></div>
-          <div><b>Date:</b> <Fill value={dmy(v.date)} size="short" /></div>
+        <div className="sheet-rule" />
+
+        {/* Title with its number and date beside it, as one heading block */}
+        <div className="sheet-top">
+          <h2 className="sheet-title">Payment Voucher</h2>
+          <table className="sheet-meta">
+            <tbody>
+              <tr><th>Voucher no.</th><td>{printedNo(v) || "\u00a0"}</td></tr>
+              <tr><th>Date</th><td>{dmy(v.date) || "\u00a0"}</td></tr>
+            </tbody>
+          </table>
         </div>
-        <div className="sheet-row"><b>Amount:</b> <Fill value={v.amount > 0 ? `${v.currency} ${money(v.amount)}` : ""} size="mid" /></div>
-        <div className="sheet-row"><b>Payment Method:</b> <Fill value="Cash" /><i>By Cheque or by Cash or Bank</i></div>
-        <div className="sheet-row"><b>Amount Paid To:</b> <Fill value={v.paid_to} /><i>Name of Receiver</i></div>
-        <div className="sheet-row"><b>Amount in Words:</b> <Fill value={amountInWords(v.amount, v.currency)} /></div>
-        <div className="sheet-row split">
-          <span><b>On Account of:</b> <Fill value={v.invoice_no} size="mid" /></span>
-          <span><b>Mark:</b> <Fill value={v.mark} size="short" /></span>
-        </div>
+
+        <table className="sheet-table">
+          {/* label, invoice (widest), "Mark" label, mark */}
+          <colgroup><col style={{ width: "23%" }} /><col style={{ width: "50%" }} /><col style={{ width: "10%" }} /><col style={{ width: "17%" }} /></colgroup>
+          <tbody>
+            <tr><th>Amount</th><td colSpan={3} className="amount">{amount || "\u00a0"}</td></tr>
+            <tr><th>Amount in words</th><td colSpan={3}>{amountInWords(v.amount, v.currency) || "\u00a0"}</td></tr>
+            {v.method === "Cheque" ? (
+              <tr>
+                <th>Payment method</th><td>Cheque</td>
+                <th className="narrow">Date</th><td className="mark">{v.cheque_date ? dmy(v.cheque_date) : "\u00a0"}</td>
+              </tr>
+            ) : (
+              <tr><th>Payment method</th><td colSpan={3}>Cash</td></tr>
+            )}
+            <tr><th>Paid to</th><td colSpan={3}>{v.paid_to || "\u00a0"}</td></tr>
+            <tr><th>On account of</th><td colSpan={3} className="invoice">{v.invoice_no ? `Invoice ${v.invoice_no}` : "\u00a0"}</td></tr>
+            <tr><th>Mark</th><td colSpan={3} className="mark">{v.mark || "\u00a0"}</td></tr>
+          </tbody>
+        </table>
+
         <div className="sheet-sign">
-          <div><b>Authorized by:</b><span className="sign-line" /></div>
-          <div>
-            <b>Received by:</b>
-            <span className="id-box">Receiver&apos;s ID copy</span>
-            <div className="sheet-foot"><span><b>Mob No:</b></span><span><b>Signature:</b></span></div>
-            <span className="sign-line" />
+          <div className="sign-block authorized">
+            <h3>Authorized by</h3>
+            <div className="sign-space" />
+            <div className="sign-caption">Signature</div>
+          </div>
+          <div className="sign-block received">
+            <h3>Received by</h3>
+            <div className="id-box">Receiver&apos;s ID copy</div>
+            <div className="sign-pair">
+              <div><div className="sign-space short" /><div className="sign-caption">Mobile no.</div></div>
+              <div><div className="sign-space short" /><div className="sign-caption">Signature</div></div>
+            </div>
           </div>
         </div>
       </div>

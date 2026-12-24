@@ -19,10 +19,10 @@ export const listRows = () =>
 export function insertVoucher(v: VoucherInput, createdBy: string) {
   const info = db().prepare(`INSERT INTO vouchers
     (date, amount, currency, method, paid_to, invoice_no, mark, status, created_by, created_at,
-     vendor_id, customer_id, customer_name)
-    VALUES (?, ?, ?, 'Cash', ?, ?, ?, 'waiting', ?, ?, ?, ?, ?)`)
-    .run(v.date, v.amount, v.currency, v.paid_to, v.invoice_no, v.mark, createdBy,
-      new Date().toISOString(), v.vendor_id, v.customer_id, v.customer_name);
+     vendor_id, customer_id, customer_name, cheque_date)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?)`)
+    .run(v.date, v.amount, v.currency, v.method, v.paid_to, v.invoice_no, v.mark, createdBy,
+      new Date().toISOString(), v.vendor_id, v.customer_id, v.customer_name, v.cheque_date);
   return getRow(Number(info.lastInsertRowid))!;
 }
 
@@ -39,10 +39,11 @@ export function markPaid(row: VoucherRow, groupRef: string, counter: string, pho
 
 const LABELS: [keyof VoucherInput, string][] = [
   ["paid_to", "Paid to"], ["customer_name", "Customer"], ["amount", "Amount"], ["currency", "Currency"],
+  ["method", "Payment method"], ["cheque_date", "Cheque date"],
   ["invoice_no", "Invoice number"], ["mark", "Mark"], ["date", "Date"],
 ];
 const shown = (field: keyof VoucherInput, value: unknown) =>
-  field === "amount" ? Number(value).toFixed(2) : String(value ?? "");
+  field === "amount" ? Number(value).toFixed(2) : String(value ?? "") || "none";
 
 /** What an edit would change, in words Amjad can read. */
 export function diffVoucher(row: VoucherRow, v: VoucherInput): Change[] {
@@ -63,11 +64,11 @@ export function diffVoucher(row: VoucherRow, v: VoucherInput): Change[] {
 
 /** Saves the edit as the next version. Returns null if someone else changed or paid it first. */
 export function updateVoucher(row: VoucherRow, v: VoucherInput, changes: Change[], by: string) {
-  const info = db().prepare(`UPDATE vouchers SET date = ?, amount = ?, currency = ?, paid_to = ?, invoice_no = ?, mark = ?,
+  const info = db().prepare(`UPDATE vouchers SET date = ?, amount = ?, currency = ?, method = ?, cheque_date = ?, paid_to = ?, invoice_no = ?, mark = ?,
       vendor_id = ?, customer_id = ?, customer_name = ?,
       version = version + 1, edited_at = ?, edited_by = ?, last_change = ?
     WHERE id = ? AND status = 'waiting' AND version = ?`)
-    .run(v.date, v.amount, v.currency, v.paid_to, v.invoice_no, v.mark, v.vendor_id, v.customer_id, v.customer_name,
+    .run(v.date, v.amount, v.currency, v.method, v.cheque_date, v.paid_to, v.invoice_no, v.mark, v.vendor_id, v.customer_id, v.customer_name,
       new Date().toISOString(), by, JSON.stringify(changes), row.id, row.version);
   return info.changes ? getRow(row.id)! : null;
 }
@@ -110,6 +111,8 @@ export function cleanVoucher(input: Record<string, unknown>) {
     date: text(input.date, 10),
     amount: Math.round(Number(input.amount) * 100) / 100,
     currency: text(input.currency, 3).toUpperCase() as VoucherInput["currency"],
+    method: (text(input.method, 10) || "Cash") as VoucherInput["method"],
+    cheque_date: text(input.cheque_date, 10) || null,
     paid_to: text(input.paid_to, 120),
     invoice_no: text(input.invoice_no, 60),
     mark: text(input.mark, 20).toUpperCase(),
@@ -121,6 +124,12 @@ export function cleanVoucher(input: Record<string, unknown>) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v.date) || Number.isNaN(Date.parse(v.date))) errors.date = "Choose the voucher date.";
   if (!(v.amount > 0) || v.amount > 99_999_999) errors.amount = "Enter the amount to pay.";
   if (!["AED", "USD"].includes(v.currency)) errors.currency = "Choose AED or USD.";
+  if (!["Cash", "Cheque"].includes(v.method)) errors.method = "Choose Cash or Cheque.";
+  if (v.method === "Cheque") {
+    if (!v.cheque_date || !/^\d{4}-\d{2}-\d{2}$/.test(v.cheque_date) || Number.isNaN(Date.parse(v.cheque_date))) {
+      errors.cheque_date = "Enter the date written on the cheque.";
+    }
+  } else v.cheque_date = null; // a cash voucher never carries a cheque date
   if (!v.paid_to) errors.paid_to = "Enter the supplier name.";
   if (!v.invoice_no) errors.invoice_no = "Enter the supplier invoice number.";
   if (!/^[A-Z0-9][A-Z0-9 -]{1,19}$/.test(v.mark)) errors.mark = "Enter the customer mark, like TL4455.";

@@ -24,7 +24,7 @@ export async function POST(req: Request) {
   const row = insertVoucher(v, actor);
   audit({
     kind: "voucher.created", actor, voucherId: row.id,
-    summary: `Voucher created and sent to print: ${v.currency} ${v.amount.toFixed(2)} cash to ${v.paid_to}, invoice ${v.invoice_no}, mark ${v.mark}`,
+    summary: `Voucher created and sent to print: ${v.currency} ${v.amount.toFixed(2)} ${v.method === "Cheque" ? `by cheque dated ${v.cheque_date}` : "cash"} to ${v.paid_to}, invoice ${v.invoice_no}, mark ${v.mark}`,
     detail: { ...v, supplier: v.vendor_id ? "chosen from Odoo" : "new supplier, not in Odoo", ...requestInfo(req) },
   });
   const voucher = present(row);

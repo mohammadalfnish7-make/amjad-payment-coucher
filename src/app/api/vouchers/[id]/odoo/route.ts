@@ -21,6 +21,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return fail(409, message);
   };
   if (row.status !== "paid") return reject("Mark the voucher as paid first.");
+  // The automatic payment step records a cash payment; a cheque has to be registered in Odoo by hand.
+  if (post && row.method !== "Cash") return reject("This voucher was paid by cheque. Confirm it and register the cheque payment in Odoo by hand.");
   if (!row.customer_id) return reject("This voucher has no Odoo customer, so it cannot be sent from here.");
   if (row.odoo_status === "posted") return reject("This voucher is already posted in Odoo.");
   if (isRunning(id)) return reject("Odoo is still working on this voucher.");

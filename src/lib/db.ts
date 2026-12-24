@@ -65,6 +65,7 @@ export function db(): DatabaseSync {
     ["edited_at", "TEXT"],
     ["edited_by", "TEXT"],
     ["last_change", "TEXT"],                    // JSON: what the latest edit changed
+    ["cheque_date", "TEXT"],                    // the date written on the cheque, when paid by cheque
   ]) if (!have.has(name)) conn.exec(`ALTER TABLE vouchers ADD COLUMN ${name} ${type}`);
   g.__pvDb = conn;
   return conn;
